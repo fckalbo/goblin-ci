@@ -162,6 +162,15 @@ def probe_session_network(
             command=f"docker network rm {name} && python3 -m control",
         )
     if not proxy_enabled or not proxy_ip:
+        options = attrs.get("Options") or {}
+        icc = str(options.get("com.docker.network.bridge.enable_icc", "true")).lower()
+        if icc not in {"false", "0", "no"}:
+            return SessionNetworkStatus(
+                ok=False,
+                migration_required=True,
+                message="session network needs migration (ICC still enabled; session-to-session must be dropped)",
+                command=migration_command(name),
+            )
         return SessionNetworkStatus(ok=True)
     try:
         validate_proxy_ip(subnet, proxy_ip)
@@ -187,6 +196,16 @@ def probe_session_network(
             ok=False,
             migration_required=True,
             message=f"session network IPRange does not match expected {expected_range}",
+            command=migration_command(name),
+        )
+    # W3-R2 F-046: ICC must stay off; an upgraded bridge that still has ICC on needs recreate.
+    options = attrs.get("Options") or {}
+    icc = str(options.get("com.docker.network.bridge.enable_icc", "true")).lower()
+    if icc not in {"false", "0", "no"}:
+        return SessionNetworkStatus(
+            ok=False,
+            migration_required=True,
+            message="session network needs migration (ICC still enabled; session-to-session must be dropped)",
             command=migration_command(name),
         )
     return SessionNetworkStatus(ok=True)

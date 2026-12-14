@@ -923,7 +923,9 @@ def create_app(
             expires = (now + timedelta(minutes=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
             policy_binds: list[str] = []
-            if start_url and settings.goblin_appliance:
+            data_proxy = (settings.goblin_data_proxy_ip or "").strip()
+            require_gw = bool(settings.goblin_appliance and data_proxy)
+            if (start_url or require_gw) and settings.goblin_appliance:
                 pol_path = image_policy_container_path(str(image["id"]))
                 if pol_path:
                     raw = session_runner.read_image_file(image_pull_ref(image), pol_path)
@@ -939,17 +941,53 @@ def create_app(
                             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail={"detail": "start URL policy unreadable from image"},
                         )
-            if start_url:
+            if start_url or require_gw:
+                if require_gw and not data_proxy:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail={"detail": "gateway proxy address not configured"},
+                    )
+                ca_bind = None
+                ca_path = settings.goblin_tls_ca
+                from .start_url import APPLIANCE_CA_CONTAINER, prepare_appliance_ca_bind
+
                 bind = prepare_policy_bind(
                     session_id=sid,
                     image_id=str(image["id"]),
                     image_ref=image_pull_ref(image),
-                    url=start_url,
+                    url=start_url or "",
                     cache_root=settings.goblin_start_url_cache,
                     reader=session_runner.read_image_file,
+                    data_proxy=data_proxy if require_gw else None,
+                    ca_container_path=APPLIANCE_CA_CONTAINER if require_gw else None,
+                    require_gateway_proxy=require_gw,
                 )
+                if require_gw and bind is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail={"detail": "gateway proxy policy required"},
+                    )
+                if require_gw and ca_path is not None:
+                    # Copy under state-root overlays; never bind GOBLIN_TLS_CA (/run/secrets).
+                    try:
+                        ca_bind = policy_bind_spec(
+                            prepare_appliance_ca_bind(
+                                session_id=sid,
+                                image_id=str(image["id"]),
+                                image_ref=image_pull_ref(image),
+                                cache_root=settings.goblin_start_url_cache,
+                                ca_source=ca_path,
+                            )
+                        )
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail={"detail": f"appliance CA unavailable: {exc}"},
+                        ) from exc
                 if bind is not None:
                     policy_binds.append(policy_bind_spec(bind))
+                if ca_bind:
+                    policy_binds.append(ca_bind)
 
             owner_digest = ""
             norm_owner = normalize_owner(body.owner)
@@ -1045,6 +1083,9 @@ def create_app(
         neko_http_base = session_runner.neko_http_base(
             cid, sid, settings.goblin_session_network or "goblin-sessions"
         )
+        from urllib.parse import urlparse
+
+        session_ip = (urlparse(neko_http_base).hostname or "").strip() or None
         db.set_status(
             db_store,
             sid,
@@ -1052,6 +1093,7 @@ def create_app(
             container_id=cid,
             connect_url=connect_url,
             neko_http_base=neko_http_base,
+            session_ip=session_ip,
         )
         if settings.goblin_proxy_enabled:
             try:

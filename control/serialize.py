@@ -46,4 +46,5 @@ def public_session(doc: dict[str, Any], *, now: datetime | None = None) -> dict[
         "created_by": doc.get("created_by"),
         "remaining_seconds": remaining,
         "oom_events": int(doc.get("oom_events") or 0),
+        "session_ip": (doc.get("session_ip") or None),
     }

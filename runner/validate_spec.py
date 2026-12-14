@@ -9,6 +9,7 @@ from urllib.parse import unquote
 
 from control.catalog import image_pull_ref, load_catalog
 from control.docker_runner import ContainerSpec, spec_is_safe
+from control.start_url import APPLIANCE_CA_CONTAINER, APPLIANCE_CA_HOST_SUFFIX
 
 from .protocol import RpcError
 
@@ -63,6 +64,13 @@ def _forbidden_spec_keys(data: dict) -> list[str]:
 
 
 def _validate_bind_allowed(bind: str, *, state_root: Path) -> None:
+    """Allow only overlays under state_root/start-url-overlays/.../sessions/.
+
+    Policy binds: container path ends with ``policies.json``.
+    Appliance CA binds: host name ends with ``-appliance-ca.crt`` and container
+    path is ``APPLIANCE_CA_CONTAINER``. Never accept a host path outside the
+    state root (do not widen this for ``/run/secrets`` or ``/etc``).
+    """
     parts = (bind or "").split(":")
     if len(parts) != 3 or parts[2] != "ro":
         raise RpcError("unsafe_spec", "bind must be host:container:ro")
@@ -78,8 +86,13 @@ def _validate_bind_allowed(bind: str, *, state_root: Path) -> None:
     segs = rel.parts
     if len(segs) < 4 or segs[0] != "start-url-overlays" or segs[-2] != "sessions":
         raise RpcError("unsafe_spec", "bind not policy overlay")
-    if not parts[1].endswith("policies.json"):
-        raise RpcError("unsafe_spec", "bind container path")
+    container = parts[1]
+    host_name = segs[-1]
+    if container.endswith("policies.json"):
+        return
+    if container == APPLIANCE_CA_CONTAINER and host_name.endswith(APPLIANCE_CA_HOST_SUFFIX):
+        return
+    raise RpcError("unsafe_spec", "bind container path")
 
 
 def validate_start_spec(

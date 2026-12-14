@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     goblin_public_ip: str = Field(default="")
     goblin_public_port: int = Field(default=4443)
     goblin_mgmt_ip: str = Field(default="")
+    # SWG data-plane address:80 used as the locked Firefox HTTP proxy (W3-R2 F-018).
+    goblin_data_proxy_ip: str = Field(default="")
     goblin_gateway_reserve_mib: int = Field(default=12288)
     goblin_licence_max_sessions: int | None = Field(default=None)
     goblin_runner_socket: Path = Field(default=_REPO_ROOT / "run" / "goblin" / "runner.sock")
@@ -206,6 +208,10 @@ class Settings(BaseSettings):
         env_appliance = is_appliance_env()
         if env_appliance:
             self.goblin_appliance = True
+        if not (self.goblin_data_proxy_ip or "").strip():
+            data = (os.environ.get("SWG_DATA_IP") or "").strip()
+            if data:
+                self.goblin_data_proxy_ip = data
         if self.goblin_appliance:
             self.goblin_enable_tor = False
             if not (self.goblin_public_ip or "").strip():

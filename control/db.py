@@ -74,6 +74,7 @@ def _migrate(db: Database) -> None:
             ("oom_kill_seen", "ALTER TABLE sessions ADD COLUMN oom_kill_seen INTEGER NOT NULL DEFAULT 0"),
             ("neko_password", "ALTER TABLE sessions ADD COLUMN neko_password TEXT"),
             ("neko_http_base", "ALTER TABLE sessions ADD COLUMN neko_http_base TEXT"),
+            ("session_ip", "ALTER TABLE sessions ADD COLUMN session_ip TEXT"),
             ("owner_hash", "ALTER TABLE sessions ADD COLUMN owner_hash TEXT"),
             ("error_reason", "ALTER TABLE sessions ADD COLUMN error_reason TEXT"),
         ):
@@ -294,6 +295,7 @@ def set_status(
     connect_url: str | None = None,
     destroyed_at: str | None = None,
     neko_http_base: str | None = None,
+    session_ip: str | None = None,
     error_reason: str | None = None,
 ) -> None:
     with db._lock:
@@ -311,6 +313,9 @@ def set_status(
         if neko_http_base is not None:
             fields.append("neko_http_base = ?")
             args.append(neko_http_base)
+        if session_ip is not None:
+            fields.append("session_ip = ?")
+            args.append(session_ip)
         if error_reason is not None:
             fields.append("error_reason = ?")
             args.append(error_reason[:500])

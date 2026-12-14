@@ -52,6 +52,7 @@ def session_firewall_rules(
     turn_enabled: bool,
     proxy_ip: str | None = None,
     control_sessions_ip: str | None = None,
+    data_proxy_ip: str | None = None,
     extra_block_cidrs: tuple[str, ...] = (),
     block_host_ips: tuple[str, ...] = (),
     chain_prefix: str = "GOBLIN-SESSIONS",
@@ -62,7 +63,9 @@ def session_firewall_rules(
     """
     Return iptables argument lists (in order) for GOBLIN-SESSIONS-FWD and GOBLIN-SESSIONS-IN.
 
-    FWD (DOCKER-USER -i bridge): return traffic to LAN, optional TURN, drop special ranges, RETURN.
+    FWD (DOCKER-USER -i bridge): ESTABLISHED, viewer/TURN, SWG data proxy :80/:443 via
+    conntrack --ctorigdst/--ctorigdstport (survives Docker DNAT), drop private ranges,
+    then DROP the rest (no direct internet).
     IN (INPUT -i bridge): ESTABLISHED/RELATED then drop the rest — nothing sessions need lives on the VM.
     Docker embedded DNS (127.0.0.11 in the container) is handled by dockerd, not on this INPUT path.
     """
@@ -148,6 +151,41 @@ def session_firewall_rules(
                 "ACCEPT",
             ]
         )
+    # W3-R2 F-018 / W3 pf26: sessions may reach only the SWG data address on 80/443
+    # (locked Firefox proxy). Docker DNATs published data_ip:80/443 to the HAProxy
+    # container on 172.16.0.0/12, so match ORIGINAL destination+port via conntrack
+    # (same idea as TURN below). --ctorigdstport is the published port Firefox dials;
+    # post-DNAT --dport may be the container listen port when those differ.
+    data = (data_proxy_ip or "").strip()
+    if data:
+        # iptables needs a bare IP (strip :port if compose/env ever passes host:port).
+        try:
+            from .start_url import normalize_data_proxy
+
+            data, _firefox = normalize_data_proxy(data)
+        except ValueError:
+            data = data.split(":", 1)[0] if data.count(":") == 1 else data
+        for dport in ("80", "443"):
+            rules.append(
+                [
+                    "-A",
+                    chain_fwd,
+                    "-i",
+                    br,
+                    "-s",
+                    sub,
+                    "-m",
+                    "conntrack",
+                    "--ctorigdst",
+                    data,
+                    "--ctorigdstport",
+                    dport,
+                    "-p",
+                    "tcp",
+                    "-j",
+                    "ACCEPT",
+                ]
+            )
     for dest in block_host_ips:
         ip = (dest or "").strip()
         if not ip:
@@ -223,6 +261,7 @@ def session_firewall_rules(
                 "DROP",
             ]
         )
+    # W3-R2 F-018/F-046: drop everything else (no direct internet, no session-to-session).
     rules.append(
         [
             "-A",
@@ -232,7 +271,7 @@ def session_firewall_rules(
             "-s",
             sub,
             "-j",
-            "RETURN",
+            "DROP",
         ]
     )
 
@@ -317,6 +356,9 @@ def _chain_order_ok(
     so matching append count plus the expected terminal -j is enough (iptables -C does not
     enforce order).
     """
+    if not terminal_suffix:
+        # Cannot verify without a generator terminal — fail closed.
+        return False
     proc = _run_iptables(["sudo", "-n", "iptables", "-S", chain], runner)
     if proc is None or proc.returncode != 0:
         return False
@@ -326,6 +368,16 @@ def _chain_order_ok(
     if len(append_lines) != expected_appends:
         return False
     return append_lines[-1].endswith(terminal_suffix)
+
+
+def _generator_terminal_suffix(chain_rules: list[list[str]]) -> str:
+    """Terminal ``-j TARGET`` from the generator's last append for this chain (single source of truth)."""
+    if not chain_rules:
+        return ""
+    last = chain_rules[-1]
+    if len(last) < 2 or last[-2] != "-j":
+        return ""
+    return f"-j {last[-1]}"
 
 
 def session_firewall_installed(
@@ -352,9 +404,10 @@ def session_firewall_installed(
     if not _iptables_check_jump("INPUT", ["-i", bridge], chain_in, run):
         return False
 
-    if not _chain_order_ok(chain_fwd, len(fwd_rules), "-j RETURN", run):
+    # Terminal must match the generator (FWD ends -j DROP; do not hardcode -j RETURN).
+    if not _chain_order_ok(chain_fwd, len(fwd_rules), _generator_terminal_suffix(fwd_rules), run):
         return False
-    if not _chain_order_ok(chain_in, len(in_rules), "-j DROP", run):
+    if not _chain_order_ok(chain_in, len(in_rules), _generator_terminal_suffix(in_rules), run):
         return False
     return True
 
@@ -406,6 +459,7 @@ def firewall_rules_for_settings(settings: Settings) -> list[list[str]]:
         if settings.goblin_appliance and settings.goblin_proxy_enabled
         else ""
     )
+    data_ip = (getattr(settings, "goblin_data_proxy_ip", None) or "").strip()
     return session_firewall_rules(
         settings.goblin_session_subnet,
         settings.goblin_session_bridge,
@@ -413,6 +467,7 @@ def firewall_rules_for_settings(settings: Settings) -> list[list[str]]:
         turn_enabled=settings.turn_enabled,
         proxy_ip=settings.goblin_proxy_ip if settings.goblin_proxy_enabled else None,
         control_sessions_ip=ctrl_ip or None,
+        data_proxy_ip=data_ip or None,
         extra_block_cidrs=extra_block,
         block_host_ips=block_hosts,
         chain_prefix=settings.goblin_firewall_chain_prefix,
