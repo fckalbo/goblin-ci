@@ -1,0 +1,51 @@
+# Goblin control — Goblin VM only.
+# Host publish uses GOBLIN_BIND_IP. Never a wildcard host bind.
+# Never Amastan 192.168.122.78 / .79.
+#
+# Sessions are API-spawned Neko containers. This file does not start a browser.
+# Control may mount docker.sock; session containers must not.
+
+services:
+  goblin-control:
+    build:
+      context: ..
+      dockerfile: control/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${GOBLIN_BIND_IP}:8088:8088"
+    env_file:
+      - ../.env
+    environment:
+      GOBLIN_BIND_IP: "${GOBLIN_BIND_IP}"
+      GOBLIN_IN_CONTAINER: "1"
+      GOBLIN_HTTP_PORT: "8088"
+      GOBLIN_CATALOG_PATH: /app/catalog/images.json
+      GOBLIN_DB_PATH: /var/lib/goblin/sessions.db
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - goblin-data:/var/lib/goblin
+    security_opt:
+      - no-new-privileges:true
+
+  goblin-turn:
+    image: coturn/coturn:4.6.2
+    restart: unless-stopped
+    # Image runs as nobody:nogroup — host coturn/turnserver.conf: scripts/g0_coturn_conf_acl.sh (sudo -n chgrp image gid, chmod 0640).
+    user: "65534:65534"
+    ports:
+      - "${GOBLIN_BIND_IP}:3478:3478/udp"
+      - "${GOBLIN_BIND_IP}:3478:3478/tcp"
+      - "${GOBLIN_BIND_IP}:49160-49200:49160-49200/udp"
+    volumes:
+      # Generate with scripts/g0-enable-tls-turn.sh (secret in file; chgrp nogroup && chmod 0640)
+      - ../coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "-c"
+      - "/etc/coturn/turnserver.conf"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  goblin-data:

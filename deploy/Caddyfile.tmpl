@@ -1,0 +1,35 @@
+# Goblin front TLS proxy (generated on the VM). Control owns session route snippets.
+{
+	admin unix/${ADMIN_SOCKET}
+	auto_https disable_redirects
+}
+
+https://:${HTTPS_PORT} {
+	tls ${TLS_CERT} ${TLS_KEY}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			request>uri query {
+				delete t
+			}
+		}
+	}
+
+	handle /ca.crt {
+		reverse_proxy ${CONTROL_UPSTREAM}
+	}
+
+	handle /s/* {
+		import ${SESSION_ROUTES_FILE}
+		respond 404
+	}
+
+	handle {
+		reverse_proxy ${CONTROL_UPSTREAM} {
+			header_up X-Forwarded-Proto https
+			header_up -X-Goblin-*
+		}
+	}
+}

@@ -1,0 +1,24 @@
+{
+	admin unix//run/goblin/caddy-admin.sock
+	auto_https disable_redirects
+}
+
+https://:4443 {
+	tls /etc/goblin/tls.crt /etc/goblin/tls.key
+	log {
+		output stdout
+	}
+	handle /ca.crt {
+		reverse_proxy unix//run/goblin/control.sock
+	}
+	handle /s/* {
+		import /etc/goblin-routes/*.caddy
+		respond 404
+	}
+	handle {
+		reverse_proxy unix//run/goblin/control.sock {
+			header_up X-Forwarded-Proto https
+			header_up -X-Goblin-*
+		}
+	}
+}

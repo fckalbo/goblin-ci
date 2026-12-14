@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$1" = "-n" ]; then
+  shift
+fi
+exec "$@"

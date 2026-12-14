@@ -1,0 +1,1 @@
+"""Live integration tests: real Docker, iptables, and control HTTP. See docs/testing.md."""
