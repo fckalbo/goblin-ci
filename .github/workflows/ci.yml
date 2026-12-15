@@ -32,7 +32,8 @@ jobs:
           docker version --format '{{.Server.Version}}'
           DIGEST="$(python -c 'import json;print(json.load(open("catalog/images.json"))["images"][0]["digest"])')"
           sudo docker pull "ghcr.io/m1k1o/neko/firefox@${DIGEST}"
-          sudo python -m pytest -q tests/e2e_proxy -m e2e_proxy
+          # sudo's PATH has the system Python (no pytest); use the job's Python.
+          sudo "$(command -v python)" -m pytest -q tests/e2e_proxy -m e2e_proxy
       - name: Shell syntax
         run: |
           for f in scripts/*.sh; do bash -n "$f"; done
@@ -65,10 +66,13 @@ jobs:
         run: |
           BIND="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if ($i=="src") print $(i+1); exit}')"
           echo "GOBLIN_BIND_IP=$BIND" >> "$GITHUB_ENV"
+          # Stand-in for the Amastan data proxy (W3-R2 F-018: sessions reach the internet only through it).
+          echo "GOBLIN_DATA_PROXY_IP=$BIND" >> "$GITHUB_ENV"
           OP="op-$(openssl rand -hex 24)"
           HOP="hop-$(openssl rand -hex 24)"
           {
             echo "GOBLIN_BIND_IP=$BIND"
+            echo "GOBLIN_DATA_PROXY_IP=$BIND"
             echo "GOBLIN_OPERATOR_TOKEN=$OP"
             echo "GOBLIN_HOP_TOKEN=$HOP"
             echo "GOBLIN_MAX_SESSIONS=10"
@@ -82,10 +86,25 @@ jobs:
             echo "GOBLIN_REAPER_SECONDS=5"
           } > .env
           chmod 600 .env
-      - name: Pull pinned Firefox image
+      - name: Pull pinned Firefox and Tor Browser images
         run: |
-          DIGEST="$(python -c 'import json;print(json.load(open("catalog/images.json"))["images"][0]["digest"])')"
-          sudo docker pull "ghcr.io/m1k1o/neko/firefox@${DIGEST}"
+          python - <<'PY' > /tmp/pulls.txt
+          import json
+          for img in json.load(open("catalog/images.json"))["images"]:
+              if img["id"] in ("firefox", "tor-browser"):
+                  print(img["ref"].rsplit(":", 1)[0] + "@" + img["digest"])
+          PY
+          while read -r ref; do sudo docker pull "$ref"; done < /tmp/pulls.txt
+      - name: Start stand-in data proxy (forward proxy on the bind IP :80)
+        run: |
+          # Published port -> Docker DNAT, the same path as the appliance's HAProxy on the data address.
+          sudo docker run -d --name ci-data-proxy -p "${GOBLIN_BIND_IP}:80:3128" ubuntu/squid:latest
+          for i in $(seq 1 60); do
+            if curl -s -o /dev/null -x "http://${GOBLIN_BIND_IP}:80" https://example.com/; then exit 0; fi
+            sleep 1
+          done
+          sudo docker logs ci-data-proxy | tail -30
+          exit 1
       - name: Start control
         run: |
           mkdir -p var data
