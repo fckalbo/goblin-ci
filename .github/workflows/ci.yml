@@ -121,7 +121,12 @@ jobs:
           tail -50 var/control-ci.log || true
           exit 1
       - name: Install session firewall
-        run: sudo -E bash scripts/g0-session-firewall.sh
+        # Rules from the Settings generator control checks against (see .github/ci/firewall-settings-python.sh).
+        run: |
+          sudo -E REAL_PYTHON="$(command -v python)" PYTHON="$PWD/.github/ci/firewall-settings-python.sh" \
+            bash scripts/g0-session-firewall.sh
+          sudo iptables -S GOBLIN-SESSIONS-FWD | grep -- '--ctorigdstport 80' \
+            || { echo 'data-proxy ACCEPT rule missing'; exit 1; }
       - name: Live suite
         run: bash scripts/verify-live.sh --destructive
         env:
