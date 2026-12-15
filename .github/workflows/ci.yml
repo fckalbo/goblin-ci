@@ -41,7 +41,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/*.sh
+          # -x follows the sourced libraries (their source= hints) so they are checked too.
+          shellcheck -x scripts/*.sh
         continue-on-error: false
       - name: compileall control
         run: python -m compileall control
@@ -132,10 +133,27 @@ jobs:
         env:
           GOBLIN_CONTROL_LOG: ${{ github.workspace }}/var/control-ci.log
           GOBLIN_LIVE_BLOCKED: "127.0.0.1:8088,127.0.0.1:22"
+          # The destructive reinstall runs g0-session-firewall.sh: same Settings generator as the install step.
+          PYTHON: ${{ github.workspace }}/.github/ci/firewall-settings-python.sh
+          REAL_PYTHON: ${{ env.pythonLocation }}/bin/python
           GOBLIN_CONTROL_RESTART_CMD: >-
             bash -lc 'kill $(cat var/control.pid) 2>/dev/null || true; sleep 2;
             set -a && source .env && set +a;
             nohup python -m control >> var/control-ci.log 2>&1 & echo $! > var/control.pid'
+      - name: Network diagnostics (on failure)
+        if: failure()
+        run: |
+          mkdir -p var
+          {
+            echo '== docker version'; docker version --format '{{.Server.Version}}'
+            echo '== networks'; sudo docker network ls
+            for n in $(sudo docker network ls -q); do sudo docker network inspect "$n" --format '{{.Name}} internal={{.Internal}} opts={{json .Options}} subnets={{json .IPAM.Config}}'; done
+            echo '== ci-data-proxy'; sudo docker inspect ci-data-proxy --format '{{json .NetworkSettings.Networks}} {{json .NetworkSettings.Ports}}'
+            echo '== filter'; sudo iptables -L -n -v --line-numbers
+            echo '== nat'; sudo iptables -t nat -L -n -v --line-numbers
+            echo '== sysctl'; sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables 2>&1
+          } > var/net-diag.txt 2>&1 || true
+          tail -n 120 var/net-diag.txt
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@0b2256b8c012f0828dc542b3febcab082c67f72b # v4.3.4
@@ -145,3 +163,4 @@ jobs:
             var/verify-live-*.txt
             var/verify-live-*.xml
             var/control-ci.log
+            var/net-diag.txt

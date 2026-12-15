@@ -72,7 +72,7 @@ PY
 )
 
 for row in "${ROWS[@]}"; do
-  IFS=$'\t' read -r iid repo repo_path ref_or_kind extra <<<"$row"
+  IFS=$'\t' read -r iid _repo repo_path ref_or_kind extra <<<"$row"
   digest="null"
   if [[ "${extra:-ghcr}" == "docker" ]]; then
     tag="${ref_or_kind}"

@@ -32,6 +32,7 @@ TURN_RENDER_CONT="${GOBLIN_TURN_RENDER_CONTAINER:-${PREFIX}turn-render}"
 SESSION_NET="${GOBLIN_SESSION_NETWORK:-${COMPOSE_PROJECT}-goblin-sessions}"
 TURN_PORT="${GOBLIN_SIM_TURN_PORT:-3479}"
 TURN_RELAY_MIN="${GOBLIN_SIM_TURN_RELAY_MIN:-49300}"
+# shellcheck disable=SC2034  # override kept; only the relay min is collision-checked today (finding)
 TURN_RELAY_MAX="${GOBLIN_SIM_TURN_RELAY_MAX:-49320}"
 SIM_HTTP_BASE="${GOBLIN_SIM_SESSION_HTTP_BASE:-9100}"
 SIM_UDP_BASE="${GOBLIN_SIM_SESSION_UDP_BASE:-53000}"
@@ -448,6 +449,7 @@ verify_farm_firewall_unchanged() {
 
 with_sim_host_firewall_env() {
   # shellcheck source=deploy/appliance/appliance-host-firewall-lib.sh
+  # shellcheck source=deploy/appliance/appliance-host-firewall-lib.sh
   . "$ROOT/deploy/appliance/appliance-host-firewall-lib.sh"
   appliance_sim_host_firewall_env "$SIM_ENV" "$SIM_DIR" "$GOBLIN_HOME" "$FIREWALL_PREFIX" "$SESSION_BRIDGE"
 }
@@ -503,18 +505,18 @@ purge_sim_instance_containers() {
   ids="$(docker ps -aq --filter "label=goblin.session=gbl_orphan_test" 2>/dev/null || true)"
   if [[ -n "$ids" ]]; then
     log "removing orphan test containers (gbl_orphan_test)"
-    docker rm -f $ids >/dev/null 2>&1 || true
+    printf '%s\n' "$ids" | xargs -r docker rm -f >/dev/null 2>&1 || true
   fi
   ids="$(docker ps -aq --filter "label=goblin.sim=1" 2>/dev/null || true)"
   if [[ -n "$ids" ]]; then
     log "removing sim-labelled session containers (goblin.sim=1)"
-    docker rm -f $ids >/dev/null 2>&1 || true
+    printf '%s\n' "$ids" | xargs -r docker rm -f >/dev/null 2>&1 || true
   fi
   if [[ -n "$inst" ]]; then
     ids="$(docker ps -aq --filter "label=goblin.instance=${inst}" 2>/dev/null || true)"
     if [[ -n "$ids" ]]; then
       log "removing sim runner session containers (goblin.instance=${inst})"
-      docker rm -f $ids >/dev/null 2>&1 || true
+      printf '%s\n' "$ids" | xargs -r docker rm -f >/dev/null 2>&1 || true
     fi
   fi
 }
@@ -639,9 +641,9 @@ verify_proxy_routes_readable() {
 }
 
 wait_stack_ready() {
-  local i rc cname names=("$CTRL_CONT" "$RUNNER_CONT" "$PROXY_CONT" "$TURN_CONT")
+  local rc cname names=("$CTRL_CONT" "$RUNNER_CONT" "$PROXY_CONT" "$TURN_CONT")
   mkdir -p "$SIM_DIR/logs"
-  for i in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     local pending=0
     for cname in "${names[@]}"; do
       rc=0
@@ -1649,7 +1651,8 @@ if [[ "$PRINT" == 1 ]]; then
     fi
   done
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    export GOBLIN_DOCKER_GID="$(docker_gid_from_sock)"
+    GOBLIN_DOCKER_GID="$(docker_gid_from_sock)"
+    export GOBLIN_DOCKER_GID
     if ! compose config >/dev/null; then
       log "docker compose config failed"
       compose config >&2 || true
