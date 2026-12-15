@@ -7,6 +7,6 @@
 -A GOBLIN-SESSIONS-FWD -i goblin-sess0 -s 172.30.0.0/24 -d 127.0.0.0/8 -j DROP
 -A GOBLIN-SESSIONS-FWD -i goblin-sess0 -s 172.30.0.0/24 -d 224.0.0.0/4 -j DROP
 -A GOBLIN-SESSIONS-FWD -i goblin-sess0 -s 172.30.0.0/24 -d 240.0.0.0/4 -j DROP
--A GOBLIN-SESSIONS-FWD -i goblin-sess0 -s 172.30.0.0/24 -j RETURN
+-A GOBLIN-SESSIONS-FWD -i goblin-sess0 -s 172.30.0.0/24 -j DROP
 -A GOBLIN-SESSIONS-IN -i goblin-sess0 -s 172.30.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A GOBLIN-SESSIONS-IN -i goblin-sess0 -s 172.30.0.0/24 -j DROP

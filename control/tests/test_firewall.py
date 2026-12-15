@@ -11,7 +11,9 @@ def test_session_firewall_rules_split_chains() -> None:
     rules = session_firewall_rules("172.30.0.0/24", "goblin-sess0", BIND, turn_enabled=False)
     assert rules[0][1] == CHAIN_FWD
     assert rules[-1][1] == CHAIN_IN
-    fwd_return = [
+    # W3-R2 F-018/F-046: the FWD chain ends in DROP (no direct internet, no session-to-session);
+    # the pre-fix terminal RETURN must not come back.
+    fwd_drop = [
         "-A",
         CHAIN_FWD,
         "-i",
@@ -19,9 +21,11 @@ def test_session_firewall_rules_split_chains() -> None:
         "-s",
         "172.30.0.0/24",
         "-j",
-        "RETURN",
+        "DROP",
     ]
-    assert fwd_return in rules
+    fwd_rules = [r for r in rules if r[1] == CHAIN_FWD]
+    assert fwd_rules[-1] == fwd_drop
+    assert ["-A", CHAIN_FWD, "-i", "goblin-sess0", "-s", "172.30.0.0/24", "-j", "RETURN"] not in rules
     assert rules[-1] == ["-A", CHAIN_IN, "-i", "goblin-sess0", "-s", "172.30.0.0/24", "-j", "DROP"]
 
 

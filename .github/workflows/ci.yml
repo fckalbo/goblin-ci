@@ -19,12 +19,17 @@ jobs:
           python-version: "3.12"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
+      - name: Install libseccomp resolver (seccomp test never skips)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq seccomp
+          command -v scmp_sys_resolver
       - name: Unit tests
         run: python -m pytest -q
       - name: E2E proxy (real Caddy + Neko)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq docker.io
+          # The runner image ships Docker; installing docker.io conflicts with it.
+          docker version --format '{{.Server.Version}}'
           DIGEST="$(python -c 'import json;print(json.load(open("catalog/images.json"))["images"][0]["digest"])')"
           sudo docker pull "ghcr.io/m1k1o/neko/firefox@${DIGEST}"
           sudo python -m pytest -q tests/e2e_proxy -m e2e_proxy
@@ -50,7 +55,9 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq docker.io iptables iproute2
+          # The runner image ships Docker; installing docker.io conflicts with it.
+          sudo apt-get install -y -qq iptables iproute2
+          docker version --format '{{.Server.Version}}'
           sudo usermod -aG docker "$USER"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
