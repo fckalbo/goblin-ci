@@ -169,6 +169,12 @@ jobs:
             echo '== filter'; sudo iptables -L -n -v --line-numbers
             echo '== nat'; sudo iptables -t nat -L -n -v --line-numbers
             echo '== sysctl'; sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables 2>&1
+            echo '== data proxy log'; sudo docker logs --tail 80 ci-data-proxy 2>&1
+            sudo docker exec ci-data-proxy sh -c 'tail -n 80 /var/log/squid/access.log' 2>&1
+            for c in $(sudo docker ps -q --filter label=goblin.session); do
+              echo "== session $c policies"; sudo docker exec "$c" sh -c 'cat /usr/lib/firefox/distribution/policies.json 2>/dev/null || cat /etc/firefox/policies/policies.json' 2>&1 | head -c 3000; echo
+              echo "== session $c fetch via data proxy"; sudo docker exec "$c" sh -c "curl -sS -o /dev/null -w '%{http_code}\\n' -x http://${GOBLIN_DATA_PROXY_IP}:80 --max-time 10 https://example.com/ || wget -q -O /dev/null -e use_proxy=yes -e https_proxy=http://${GOBLIN_DATA_PROXY_IP}:80 https://example.com/ && echo wget-ok" 2>&1
+            done
           } > var/net-diag.txt 2>&1 || true
           tail -n 120 var/net-diag.txt
       - name: Upload artifacts
