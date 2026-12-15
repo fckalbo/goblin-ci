@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Host-side TLS/TURN secret file prep for appliance-sim (sourced, not executed).
 set_host_secret_file() {
   local mode="$1" uid="$2" gid="$3" path="$4"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -16,6 +17,75 @@ from .catalog import image_pull_ref
 from .neko_policy import member_env, session_login_username
 
 logger = logging.getLogger("goblin.docker")
+
+# Profile lives on the HOST at this path (compose binds it into goblin-runner for is_file()).
+# Docker Engine API SecurityOpt expects seccomp=<JSON content>, not a filesystem path —
+# docker CLI rewrites paths; the Python SDK does not (path → "invalid character '/'").
+DEFAULT_NEKO_SECCOMP_HOST_PATH = Path(
+    "/opt/amastan/third_party/goblin/deploy/appliance/seccomp/neko-session.json"
+)
+# Tests only: inject a temp host path. Never used to disable the appliance check.
+_SECCOMP_HOST_PATH_FOR_TEST: Path | None = None
+
+
+def neko_seccomp_host_path() -> Path:
+    """Host path of the Neko session seccomp profile JSON file."""
+    if _SECCOMP_HOST_PATH_FOR_TEST is not None:
+        return _SECCOMP_HOST_PATH_FOR_TEST
+    env = (os.environ.get("GOBLIN_NEKO_SECCOMP_PATH") or "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_NEKO_SECCOMP_HOST_PATH
+
+
+def _load_neko_seccomp_profile_json(profile: Path) -> str:
+    """Read and validate seccomp profile JSON; raise RuntimeError if missing/invalid."""
+    if not profile.is_file():
+        raise RuntimeError(
+            f"neko seccomp profile missing on host at {profile}; "
+            "refuse session start (no silent unconfined / Docker-default fallback)"
+        )
+    try:
+        raw = profile.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(
+            f"neko seccomp profile unreadable at {profile}; refuse session start"
+        ) from exc
+    try:
+        json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"neko seccomp profile invalid JSON at {profile}; "
+            "refuse session start (never unconfined)"
+        ) from exc
+    return raw
+
+
+def security_opt_with_neko_seccomp(
+    security_opt: list[str],
+    *,
+    appliance: bool,
+) -> list[str]:
+    """Attach the Neko session seccomp profile as JSON content for the Docker API.
+
+    Strips any prior ``seccomp=`` (including ``unconfined`` or a path). Appliance mode
+    fail-closed if the host file is missing or not valid JSON. Non-appliance keeps the
+    prior soft-skip when the file is absent (Docker default profile, not unconfined).
+    """
+    out = [s for s in security_opt if not str(s).startswith("seccomp=")]
+    profile = neko_seccomp_host_path()
+    if not profile.is_file():
+        if appliance:
+            raise RuntimeError(
+                f"neko seccomp profile missing on host at {profile}; "
+                "refuse session start (no silent Docker-default seccomp)"
+            )
+        return out
+    # Invalid JSON always refuses (never seccomp=unconfined / never pass a path).
+    raw = _load_neko_seccomp_profile_json(profile)
+    out.append(f"seccomp={raw}")
+    return out
+
 
 _MULTIUSER_ADMIN_KEYS = frozenset(
     {
@@ -65,6 +135,31 @@ class ContainerSpec:
     )
     security_opt: list[str] = field(default_factory=lambda: ["no-new-privileges:true"])
     binds: list[str] = field(default_factory=list)
+    read_only: bool = True
+    # Diag7 (c): read-only root + exact tmpfs map (mode/uid/gid/size). No entrypoint override.
+    tmpfs: dict[str, str] = field(
+        default_factory=lambda: {
+            "/tmp": "rw,noexec,nosuid,size=128m",
+            "/var/tmp": "rw,noexec,nosuid,size=64m",
+            "/run": "rw,noexec,nosuid,size=32m",
+            "/var/run": "rw,noexec,nosuid,size=32m",
+            "/var/log": "rw,noexec,nosuid,size=32m",
+            "/var/log/neko": "rw,noexec,nosuid,size=16m",
+            "/var/log/supervisor": "rw,noexec,nosuid,size=16m",
+            "/run/neko": "rw,noexec,nosuid,size=8m",
+            "/var/run/neko": "rw,noexec,nosuid,size=8m",
+            "/tmp/runtime-neko": "rw,uid=1000,gid=1000,size=16m",
+            "/tmp/.X11-unix": "rw,noexec,nosuid,mode=1777,size=8m",
+            "/home/neko": "rw,uid=1000,gid=1000,mode=700,size=512m",
+            "/home/neko/.config": "rw,uid=1000,gid=1000,size=64m",
+            "/home/neko/.config/openbox": "rw,uid=1000,gid=1000,size=16m",
+            "/home/neko/.mozilla": "rw,uid=1000,gid=1000,size=256m",
+            "/home/neko/.cache": "rw,uid=1000,gid=1000,size=256m",
+            "/home/neko/.local": "rw,uid=1000,gid=1000,size=64m",
+            "/dev/shm": "rw,nosuid,nodev,size=256m",
+            "/usr/share/neko": "rw,size=32m",
+        }
+    )
     require_digest: bool = True
     behind_proxy: bool = False
     proxy_required: bool = False
@@ -429,13 +524,18 @@ class DockerRunner:
             raise ImageNotPulledError(spec.image_ref)
         mem_bytes = int(spec.mem_limit_mib) * 1024 * 1024
         soft_bytes = int(spec.mem_soft_mib or (spec.mem_limit_mib * 9) // 10) * 1024 * 1024
+        # W3-R2 F-019: host-path seccomp for dockerd; appliance fail-closed if missing.
+        seccomp = security_opt_with_neko_seccomp(
+            list(spec.security_opt),
+            appliance=is_appliance_env(),
+        )
         run_kw: dict[str, Any] = {
             "name": f"goblin-{spec.session_id}",
             "detach": True,
             "privileged": False,
             "cap_drop": list(spec.cap_drop),
             "cap_add": list(spec.cap_add),
-            "security_opt": list(spec.security_opt),
+            "security_opt": seccomp,
             "shm_size": spec.shm_size,
             "network": spec.network,
             "mem_limit": mem_bytes,
@@ -448,7 +548,10 @@ class DockerRunner:
             "labels": spec.labels,
             "restart_policy": {"Name": "no"},
             "extra_hosts": {},
+            "read_only": bool(spec.read_only),
         }
+        if spec.tmpfs:
+            run_kw["tmpfs"] = dict(spec.tmpfs)
         if spec.binds:
             run_kw["volumes"] = list(spec.binds)
         container = client.containers.run(spec.image_ref, **run_kw)

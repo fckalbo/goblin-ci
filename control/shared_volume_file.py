@@ -32,14 +32,14 @@ def apply_shared_volume_file_metadata(fd: int, directory: Path, *, mode: int = S
             pass
 
 
-def finalize_shared_volume_file(path: Path) -> None:
+def finalize_shared_volume_file(path: Path, *, mode: int = SHARED_VOLUME_FILE_MODE) -> None:
     """After a direct write (no temp rename), match setgid parent group."""
     parent = path.parent
     if not parent_is_setgid_volume(parent):
         return
     try:
         dst = parent.stat()
-        os.chmod(path, SHARED_VOLUME_FILE_MODE)
+        os.chmod(path, mode)
         os.chown(path, dst.st_uid, dst.st_gid)
     except OSError:
         pass

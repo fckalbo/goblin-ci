@@ -13,6 +13,7 @@ from live.helpers import (
     default_bridge_gateway,
     exec_python,
     container_for_session,
+    tcp_probe_detail,
     tcp_probe_from_container,
     resolve_check,
     wait_running,
@@ -85,14 +86,32 @@ def test_can_resolve_example_com(firefox_session) -> None:
     assert resolve_check(c)
 
 
-def test_can_open_example_com_443(firefox_session) -> None:
-    c = container_for_session(firefox_session["id"])
-    assert tcp_probe_from_container(c, "example.com", 443)
+def _data_proxy_ip() -> str:
+    # W3-R2 F-018: sessions reach the internet only through the locked data proxy. Never skip:
+    # without the data proxy address this check cannot decide.
+    data = (os.environ.get("GOBLIN_DATA_PROXY_IP") or "").strip().split(":", 1)[0]
+    if not data:
+        pytest.fail("GOBLIN_DATA_PROXY_IP not set; direct-egress check cannot decide")
+    return data
 
 
-def test_can_open_1_1_1_1_443(firefox_session) -> None:
+def _assert_direct_refused_with_control(c, host: str, port: int) -> None:
+    data = _data_proxy_ip()
+    # Control: the same container reaches the locked proxy, so the probe itself works.
+    ctrl = tcp_probe_detail(c, data, 80)
+    assert ctrl.startswith("open"), f"control: data proxy {data}:80 not reachable from the session ({ctrl!r}); cannot decide"
+    out = tcp_probe_detail(c, host, port)
+    assert out.startswith("closed:"), f"session has direct egress to {host}:{port} (F-018): {out!r}"
+
+
+def test_cannot_open_example_com_443_directly(firefox_session) -> None:
     c = container_for_session(firefox_session["id"])
-    assert tcp_probe_from_container(c, "1.1.1.1", 443)
+    _assert_direct_refused_with_control(c, "example.com", 443)
+
+
+def test_cannot_open_1_1_1_1_443_directly(firefox_session) -> None:
+    c = container_for_session(firefox_session["id"])
+    _assert_direct_refused_with_control(c, "1.1.1.1", 443)
 
 
 def test_overview_reports_session_firewall_true(operator) -> None:

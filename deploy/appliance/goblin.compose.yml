@@ -243,6 +243,8 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.name: ${GOBLIN_SESSION_BRIDGE:-goblin-sess0}
+      # W3-R2 F-046: no container-to-container on the session bridge (viewer/TURN allowed by firewall).
+      com.docker.network.bridge.enable_icc: "false"
     ipam:
       config:
         - subnet: ${GOBLIN_SESSION_SUBNET:-172.30.0.0/24}

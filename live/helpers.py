@@ -273,6 +273,24 @@ except OSError as e:
     return "open" in out
 
 
+def tcp_probe_detail(container, host: str, port: int, timeout: float = 4.0) -> str:
+    """Like tcp_probe_from_container but returns the probe line ("open" / "closed:<err>" / "" if it never ran)."""
+    code = f"""
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout({timeout})
+try:
+    s.connect(("{host}", {int(port)}))
+    s.close()
+    print("open")
+except OSError as e:
+    print(f"closed:{{e}}")
+"""
+    _rc, out = exec_python(container, code)
+    lines = [ln.strip() for ln in str(out).splitlines() if ln.strip().startswith(("open", "closed:"))]
+    return lines[-1] if lines else ""
+
+
 def wait_firefox_window_title(container, substring: str, *, timeout: float = 40.0) -> str:
     """Poll Firefox window title via xdotool (DISPLAY :99.0)."""
     deadline = time.time() + timeout

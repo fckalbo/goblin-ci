@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,15 +19,21 @@ jobs:
           python-version: "3.12"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
+      - name: Install libseccomp resolver (seccomp test never skips)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq seccomp
+          command -v scmp_sys_resolver
       - name: Unit tests
         run: python -m pytest -q
       - name: E2E proxy (real Caddy + Neko)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq docker.io
+          # The runner image ships Docker; installing docker.io conflicts with it.
+          docker version --format '{{.Server.Version}}'
           DIGEST="$(python -c 'import json;print(json.load(open("catalog/images.json"))["images"][0]["digest"])')"
           sudo docker pull "ghcr.io/m1k1o/neko/firefox@${DIGEST}"
-          sudo python -m pytest -q tests/e2e_proxy -m e2e_proxy
+          # sudo's PATH has the system Python (no pytest); use the job's Python.
+          sudo "$(command -v python)" -m pytest -q tests/e2e_proxy -m e2e_proxy
       - name: Shell syntax
         run: |
           for f in scripts/*.sh; do bash -n "$f"; done
@@ -34,7 +41,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/*.sh
+          # -x follows the sourced libraries (their source= hints) so they are checked too.
+          shellcheck -x scripts/*.sh
         continue-on-error: false
       - name: compileall control
         run: python -m compileall control
@@ -49,18 +57,44 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq docker.io iptables iproute2
+          # The runner image ships Docker; installing docker.io conflicts with it.
+          sudo apt-get install -y -qq iptables iproute2
+          docker version --format '{{.Server.Version}}'
           sudo usermod -aG docker "$USER"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
+      - name: Docker publishes ports by DNAT (userland-proxy off)
+        # With the userland proxy on, Docker adds 'nat DOCKER -i <bridge> -j RETURN', so a session's request
+        # to the data address is not DNATed and never reaches the published data proxy (net-diag, run 5).
+        run: |
+          sudo python3 - <<'PY'
+          import json, os
+          p = '/etc/docker/daemon.json'
+          d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+          d['userland-proxy'] = False
+          json.dump(d, open(p, 'w'), indent=2)
+          print(json.dumps(d))
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{.ServerVersion}}'
+      - name: Route .venv/bin/python through the Settings-rules shim
+        # g0-session-firewall.sh and verify-live.sh both prefer .venv/bin/python; the shim changes only the
+        # firewall '--print' call (see .github/ci/firewall-settings-python.sh) and passes all else through.
+        run: |
+          mkdir -p .venv/bin
+          ln -sf "$PWD/.github/ci/firewall-settings-python.sh" .venv/bin/python
+          echo "REAL_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
       - name: Pick bind IP and write .env
         run: |
           BIND="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if ($i=="src") print $(i+1); exit}')"
           echo "GOBLIN_BIND_IP=$BIND" >> "$GITHUB_ENV"
+          # Stand-in for the Amastan data proxy (W3-R2 F-018: sessions reach the internet only through it).
+          echo "GOBLIN_DATA_PROXY_IP=$BIND" >> "$GITHUB_ENV"
           OP="op-$(openssl rand -hex 24)"
           HOP="hop-$(openssl rand -hex 24)"
           {
             echo "GOBLIN_BIND_IP=$BIND"
+            echo "GOBLIN_DATA_PROXY_IP=$BIND"
             echo "GOBLIN_OPERATOR_TOKEN=$OP"
             echo "GOBLIN_HOP_TOKEN=$HOP"
             echo "GOBLIN_MAX_SESSIONS=10"
@@ -74,10 +108,25 @@ jobs:
             echo "GOBLIN_REAPER_SECONDS=5"
           } > .env
           chmod 600 .env
-      - name: Pull pinned Firefox image
+      - name: Pull pinned Firefox and Tor Browser images
         run: |
-          DIGEST="$(python -c 'import json;print(json.load(open("catalog/images.json"))["images"][0]["digest"])')"
-          sudo docker pull "ghcr.io/m1k1o/neko/firefox@${DIGEST}"
+          python - <<'PY' > /tmp/pulls.txt
+          import json
+          for img in json.load(open("catalog/images.json"))["images"]:
+              if img["id"] in ("firefox", "tor-browser"):
+                  print(img["ref"].rsplit(":", 1)[0] + "@" + img["digest"])
+          PY
+          while read -r ref; do sudo docker pull "$ref"; done < /tmp/pulls.txt
+      - name: Start stand-in data proxy (forward proxy on the bind IP :80)
+        run: |
+          # Published port -> Docker DNAT, the same path as the appliance's HAProxy on the data address.
+          sudo docker run -d --name ci-data-proxy -p "${GOBLIN_BIND_IP}:80:3128" ubuntu/squid:latest
+          for i in $(seq 1 60); do
+            if curl -s -o /dev/null -x "http://${GOBLIN_BIND_IP}:80" https://example.com/; then exit 0; fi
+            sleep 1
+          done
+          sudo docker logs ci-data-proxy | tail -30
+          exit 1
       - name: Start control
         run: |
           mkdir -p var data
@@ -94,7 +143,11 @@ jobs:
           tail -50 var/control-ci.log || true
           exit 1
       - name: Install session firewall
-        run: sudo -E bash scripts/g0-session-firewall.sh
+        # Rules from the Settings generator control checks against (see .github/ci/firewall-settings-python.sh).
+        run: |
+          sudo -E bash scripts/g0-session-firewall.sh
+          sudo iptables -S GOBLIN-SESSIONS-FWD | grep -- '--ctorigdstport 80' \
+            || { echo 'data-proxy ACCEPT rule missing'; exit 1; }
       - name: Live suite
         run: bash scripts/verify-live.sh --destructive
         env:
@@ -104,6 +157,26 @@ jobs:
             bash -lc 'kill $(cat var/control.pid) 2>/dev/null || true; sleep 2;
             set -a && source .env && set +a;
             nohup python -m control >> var/control-ci.log 2>&1 & echo $! > var/control.pid'
+      - name: Network diagnostics (on failure)
+        if: failure()
+        run: |
+          mkdir -p var
+          {
+            echo '== docker version'; docker version --format '{{.Server.Version}}'
+            echo '== networks'; sudo docker network ls
+            for n in $(sudo docker network ls -q); do sudo docker network inspect "$n" --format '{{.Name}} internal={{.Internal}} opts={{json .Options}} subnets={{json .IPAM.Config}}'; done
+            echo '== ci-data-proxy'; sudo docker inspect ci-data-proxy --format '{{json .NetworkSettings.Networks}} {{json .NetworkSettings.Ports}}'
+            echo '== filter'; sudo iptables -L -n -v --line-numbers
+            echo '== nat'; sudo iptables -t nat -L -n -v --line-numbers
+            echo '== sysctl'; sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables 2>&1
+            echo '== data proxy log'; sudo docker logs --tail 80 ci-data-proxy 2>&1
+            sudo docker exec ci-data-proxy sh -c 'tail -n 80 /var/log/squid/access.log' 2>&1
+            for c in $(sudo docker ps -q --filter label=goblin.session); do
+              echo "== session $c policies"; sudo docker exec "$c" sh -c 'cat /usr/lib/firefox/distribution/policies.json 2>/dev/null || cat /etc/firefox/policies/policies.json' 2>&1 | head -c 3000; echo
+              echo "== session $c fetch via data proxy"; sudo docker exec "$c" sh -c "curl -sS -o /dev/null -w '%{http_code}\\n' -x http://${GOBLIN_DATA_PROXY_IP}:80 --max-time 10 https://example.com/ || wget -q -O /dev/null -e use_proxy=yes -e https_proxy=http://${GOBLIN_DATA_PROXY_IP}:80 https://example.com/ && echo wget-ok" 2>&1
+            done
+          } > var/net-diag.txt 2>&1 || true
+          tail -n 120 var/net-diag.txt
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@0b2256b8c012f0828dc542b3febcab082c67f72b # v4.3.4
@@ -113,3 +186,4 @@ jobs:
             var/verify-live-*.txt
             var/verify-live-*.xml
             var/control-ci.log
+            var/net-diag.txt
