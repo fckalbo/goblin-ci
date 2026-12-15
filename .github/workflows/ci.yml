@@ -63,6 +63,27 @@ jobs:
           sudo usermod -aG docker "$USER"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
+      - name: Docker publishes ports by DNAT (userland-proxy off)
+        # With the userland proxy on, Docker adds 'nat DOCKER -i <bridge> -j RETURN', so a session's request
+        # to the data address is not DNATed and never reaches the published data proxy (net-diag, run 5).
+        run: |
+          sudo python3 - <<'PY'
+          import json, os
+          p = '/etc/docker/daemon.json'
+          d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+          d['userland-proxy'] = False
+          json.dump(d, open(p, 'w'), indent=2)
+          print(json.dumps(d))
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{.ServerVersion}}'
+      - name: Route .venv/bin/python through the Settings-rules shim
+        # g0-session-firewall.sh and verify-live.sh both prefer .venv/bin/python; the shim changes only the
+        # firewall '--print' call (see .github/ci/firewall-settings-python.sh) and passes all else through.
+        run: |
+          mkdir -p .venv/bin
+          ln -sf "$PWD/.github/ci/firewall-settings-python.sh" .venv/bin/python
+          echo "REAL_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
       - name: Pick bind IP and write .env
         run: |
           BIND="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if ($i=="src") print $(i+1); exit}')"
@@ -124,8 +145,7 @@ jobs:
       - name: Install session firewall
         # Rules from the Settings generator control checks against (see .github/ci/firewall-settings-python.sh).
         run: |
-          sudo -E REAL_PYTHON="$(command -v python)" PYTHON="$PWD/.github/ci/firewall-settings-python.sh" \
-            bash scripts/g0-session-firewall.sh
+          sudo -E bash scripts/g0-session-firewall.sh
           sudo iptables -S GOBLIN-SESSIONS-FWD | grep -- '--ctorigdstport 80' \
             || { echo 'data-proxy ACCEPT rule missing'; exit 1; }
       - name: Live suite
@@ -133,9 +153,6 @@ jobs:
         env:
           GOBLIN_CONTROL_LOG: ${{ github.workspace }}/var/control-ci.log
           GOBLIN_LIVE_BLOCKED: "127.0.0.1:8088,127.0.0.1:22"
-          # The destructive reinstall runs g0-session-firewall.sh: same Settings generator as the install step.
-          PYTHON: ${{ github.workspace }}/.github/ci/firewall-settings-python.sh
-          REAL_PYTHON: ${{ env.pythonLocation }}/bin/python
           GOBLIN_CONTROL_RESTART_CMD: >-
             bash -lc 'kill $(cat var/control.pid) 2>/dev/null || true; sleep 2;
             set -a && source .env && set +a;
